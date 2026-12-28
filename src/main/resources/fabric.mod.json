@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "automine",
+  "version": "1.0.0",
+  "name": "AutoMine",
+  "environment": "client",
+  "entrypoints": { "client": ["es.riolno.automine.AutoMine"] },
+  "depends": { "minecraft": "1.21.11", "fabricloader": ">=0.18.1", "fabric-api": "*" }
+}
