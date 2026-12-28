@@ -43,7 +43,7 @@ public class AutoMine implements ClientModInitializer {
     public void onInitializeClient() {
         tecla = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "AutoMine on/off", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_O, KeyMapping.Category.MISC));
-        ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
     private void tick(Minecraft mc) {
@@ -96,28 +96,23 @@ public class AutoMine implements ClientModInitializer {
         }
         mc.options.keyShift.setDown(false);
 
-        // 1) intentar picarlo girando solo a los lados
+        // Solo se gira a los lados: la altura es siempre la que pusiste
         float yaw = yawHacia(p, Vec3.atCenterOf(objetivo));
-        Float pitch = null;
-        for (float prueba : new float[] { alturaBase, p.getXRot() }) {
-            if (llegaCon(mc, p, objetivo, prueba, yaw)) {
-                pitch = prueba;
-                break;
-            }
-        }
-        // 2) si no se puede, mover tambien la altura
-        if (pitch == null) {
+        boolean llega = llegaCon(mc, p, objetivo, alturaBase, yaw);
+        if (!llega) {
             Vec3 punto = puntoVisible(mc, p, objetivo);
-            if (punto != null && p.getEyePosition().distanceTo(punto) <= p.blockInteractionRange() - 0.3) {
-                yaw = yawHacia(p, punto);
-                pitch = pitchHacia(p, punto);
+            if (punto != null) {
+                float otro = yawHacia(p, punto);
+                if (llegaCon(mc, p, objetivo, alturaBase, otro)) {
+                    yaw = otro;
+                    llega = true;
+                }
             }
         }
 
-        if (pitch != null) {
+        if (llega) {
             mc.options.keyUp.setDown(false);
-            girar(p, yaw, pitch);
-            mc.options.keyAttack.setDown(apunta(mc, objetivo));
+            picar(mc, p, objetivo, yaw, alturaBase);
         } else {
             mc.options.keyAttack.setDown(false);
             girar(p, yaw, alturaBase);
@@ -126,6 +121,18 @@ public class AutoMine implements ClientModInitializer {
                 return;
             }
             mc.options.keyUp.setDown(true);
+        }
+    }
+
+    /** Solo pica con la camara ya quieta y apuntando al bloque, para no romper otros al girar. */
+    private static void picar(Minecraft mc, LocalPlayer p, BlockPos pos, float yaw, float pitch) {
+        boolean quieta = Math.abs(Mth.wrapDegrees(yaw - p.getYRot())) < 2f
+                && Math.abs(pitch - p.getXRot()) < 2f;
+        if (quieta && apunta(mc, pos)) {
+            mc.options.keyAttack.setDown(true);
+        } else {
+            mc.options.keyAttack.setDown(false);
+            girar(p, yaw, pitch);
         }
     }
 
@@ -151,8 +158,7 @@ public class AutoMine implements ClientModInitializer {
         }
         mc.options.keyUp.setDown(false);
         mc.options.keyShift.setDown(false);
-        girar(p, p.getYRot(), 90f);
-        mc.options.keyAttack.setDown(apunta(mc, abajo));
+        picar(mc, p, abajo, p.getYRot(), 90f);
     }
 
     private static boolean seguroBajar(Minecraft mc, BlockPos abajo) {
@@ -179,10 +185,10 @@ public class AutoMine implements ClientModInitializer {
                 && hit.getBlockPos().equals(pos);
     }
 
-    /** La capa son los bloques a la altura de los pies y de la cabeza. */
+    /** La capa es solo la fila que esta a la altura de los ojos. */
     private static boolean enCapa(LocalPlayer p, BlockPos pos) {
         int dy = pos.getY() - p.blockPosition().getY();
-        return dy == 0 || dy == 1;
+        return dy == 1;
     }
 
     private static boolean llegaCon(Minecraft mc, LocalPlayer p, BlockPos pos, float pitch, float yaw) {
@@ -212,7 +218,7 @@ public class AutoMine implements ClientModInitializer {
         BlockPos mejor = null;
         double mejorCoste = Double.MAX_VALUE;
         for (BlockPos pos : BlockPos.betweenClosed(
-                centro.offset(-RADIO, 0, -RADIO), centro.offset(RADIO, 1, RADIO))) {
+                centro.offset(-RADIO, 1, -RADIO), centro.offset(RADIO, 1, RADIO))) {
             if (ignorados.containsKey(pos) || !esMineral(mc.level.getBlockState(pos))) continue;
             double coste = ojos.distanceTo(Vec3.atCenterOf(pos));
             if (puntoVisible(mc, p, pos) == null) coste += 100;
