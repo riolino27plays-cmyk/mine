@@ -27,7 +27,8 @@ import java.util.Map;
 public class AutoMine implements ClientModInitializer {
     // Ajustes
     private static final int RADIO = 8;          // bloques en horizontal
-    private static final float GIRO = 18f;       // grados por tick
+    private static final float GIRO = 8f;        // maximo de grados por tick
+    private static final float SUAVIZADO = 0.25f; // parte del giro que falta que avanza cada tick
     private static final int TIMEOUT = 200;      // ticks antes de rendirse con un bloque
     private static final int IGNORAR = 600;      // ticks que se ignora ese bloque
 
@@ -112,9 +113,9 @@ public class AutoMine implements ClientModInitializer {
 
         if (llega) {
             mc.options.keyUp.setDown(false);
-            picar(mc, p, objetivo, yaw, alturaBase);
+            girar(p, yaw, alturaBase);
+            intentos = 0; // mientras lo mira no se rinde
         } else {
-            mc.options.keyAttack.setDown(false);
             girar(p, yaw, alturaBase);
             if (peligroDelante(mc, p)) {
                 descartar(mc);
@@ -124,19 +125,7 @@ public class AutoMine implements ClientModInitializer {
         }
     }
 
-    /** Solo pica con la camara ya quieta y apuntando al bloque, para no romper otros al girar. */
-    private static void picar(Minecraft mc, LocalPlayer p, BlockPos pos, float yaw, float pitch) {
-        boolean quieta = Math.abs(Mth.wrapDegrees(yaw - p.getYRot())) < 2f
-                && Math.abs(pitch - p.getXRot()) < 2f;
-        if (quieta && apunta(mc, pos)) {
-            mc.options.keyAttack.setDown(true);
-        } else {
-            mc.options.keyAttack.setDown(false);
-            girar(p, yaw, pitch);
-        }
-    }
-
-    /** No quedan minerales en la capa: picar el bloque de debajo. */
+    /** No quedan minerales en la capa: mirar el bloque de debajo para que lo piques. */
     private void bajar(Minecraft mc, LocalPlayer p) {
         BlockPos abajo = p.blockPosition().below();
         if (!seguroBajar(mc, abajo)) {
@@ -150,7 +139,6 @@ public class AutoMine implements ClientModInitializer {
         double dz = centro.z - p.getZ();
         // Primero centrarse en el bloque, agachado para no pasarse
         if (dx * dx + dz * dz > 0.04) {
-            mc.options.keyAttack.setDown(false);
             mc.options.keyShift.setDown(true);
             girar(p, yawHacia(p, centro), alturaBase);
             mc.options.keyUp.setDown(true);
@@ -158,7 +146,7 @@ public class AutoMine implements ClientModInitializer {
         }
         mc.options.keyUp.setDown(false);
         mc.options.keyShift.setDown(false);
-        picar(mc, p, abajo, p.getYRot(), 90f);
+        girar(p, p.getYRot(), 90f);
     }
 
     private static boolean seguroBajar(Minecraft mc, BlockPos abajo) {
@@ -177,12 +165,6 @@ public class AutoMine implements ClientModInitializer {
     private static boolean esLava(Minecraft mc, BlockPos pos) {
         FluidState fluido = mc.level.getFluidState(pos);
         return !fluido.isEmpty() && fluido.createLegacyBlock().is(Blocks.LAVA);
-    }
-
-    private static boolean apunta(Minecraft mc, BlockPos pos) {
-        return mc.hitResult instanceof BlockHitResult hit
-                && hit.getType() == HitResult.Type.BLOCK
-                && hit.getBlockPos().equals(pos);
     }
 
     /** La capa es solo la fila que esta a la altura de los ojos. */
@@ -208,7 +190,6 @@ public class AutoMine implements ClientModInitializer {
     private static void soltar(Minecraft mc) {
         mc.options.keyUp.setDown(false);
         mc.options.keyShift.setDown(false);
-        mc.options.keyAttack.setDown(false);
     }
 
     /** El mineral mas cercano, dando preferencia a los que ya se ven. */
@@ -264,9 +245,20 @@ public class AutoMine implements ClientModInitializer {
         return (float) -Math.toDegrees(Math.atan2(d.y, Math.sqrt(d.x * d.x + d.z * d.z)));
     }
 
-    private static void girar(LocalPlayer p, float yaw, float pitch) {
-        p.setYRot(p.getYRot() + Mth.clamp(Mth.wrapDegrees(yaw - p.getYRot()), -GIRO, GIRO));
-        p.setXRot(p.getXRot() + Mth.clamp(pitch - p.getXRot(), -GIRO, GIRO));
+    private float velYaw = 0;
+    private float velPitch = 0;
+
+    /** Acelera poco a poco y frena al acercarse. */
+    private void girar(LocalPlayer p, float yaw, float pitch) {
+        velYaw = suavizar(velYaw, Mth.wrapDegrees(yaw - p.getYRot()));
+        velPitch = suavizar(velPitch, pitch - p.getXRot());
+        p.setYRot(p.getYRot() + velYaw);
+        p.setXRot(Mth.clamp(p.getXRot() + velPitch, -90f, 90f));
+    }
+
+    private static float suavizar(float velocidad, float falta) {
+        float deseada = Mth.clamp(falta * SUAVIZADO, -GIRO, GIRO);
+        return velocidad + (deseada - velocidad) * 0.4f;
     }
 
     /** Lava o caida de mas de 3 bloques justo delante. */
