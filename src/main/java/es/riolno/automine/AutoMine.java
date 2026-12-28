@@ -36,6 +36,7 @@ public class AutoMine implements ClientModInitializer {
     private boolean activo = false;
     private BlockPos objetivo;
     private int intentos = 0;
+    private int atascado = 0;                    // ticks empujando contra un bloque
     private long reloj = 0;
     private float alturaBase = 0;                // altura de camara que tenias al activarlo
     private final Map<BlockPos, Long> ignorados = new HashMap<>();
@@ -62,7 +63,13 @@ public class AutoMine implements ClientModInitializer {
         if (!activo) return;
 
         LocalPlayer p = mc.player;
-        if (p == null || mc.level == null || p.isDeadOrDying()) {
+        // Cambio de mundo o teletransporte: esperar sin apagarse
+        if (p == null || mc.level == null) {
+            objetivo = null;
+            soltar(mc);
+            return;
+        }
+        if (p.isDeadOrDying()) {
             activo = false;
             soltar(mc);
             return;
@@ -115,23 +122,40 @@ public class AutoMine implements ClientModInitializer {
             mc.options.keyUp.setDown(false);
             girar(p, yaw, alturaBase);
             intentos = 0; // mientras lo mira no se rinde
+            atascado = 0;
+            estado(p, "apuntando, pica");
         } else {
             girar(p, yaw, alturaBase);
             if (peligroDelante(mc, p)) {
                 descartar(mc);
                 return;
             }
-            mc.options.keyUp.setDown(true);
+            // Si choca contra algo, cambia de mineral en 1 segundo
+            atascado = p.horizontalCollision ? atascado + 1 : 0;
+            if (atascado > 20) {
+                atascado = 0;
+                descartar(mc);
+                return;
+            }
+            estado(p, "andando");
+            mc.options.keyUp.setDown(mirandoHacia(p, yaw));
         }
+    }
+
+    private static void estado(LocalPlayer p, String texto) {
+        p.displayClientMessage(Component.literal("AutoMine: " + texto), true);
+    }
+
+    private static boolean mirandoHacia(LocalPlayer p, float yaw) {
+        return Math.abs(Mth.wrapDegrees(yaw - p.getYRot())) < 15f;
     }
 
     /** No quedan minerales en la capa: mirar el bloque de debajo para que lo piques. */
     private void bajar(Minecraft mc, LocalPlayer p) {
         BlockPos abajo = p.blockPosition().below();
         if (!seguroBajar(mc, abajo)) {
-            activo = false;
             soltar(mc);
-            p.displayClientMessage(Component.literal("AutoMine: OFF, no es seguro bajar"), true);
+            estado(p, "esperando, no es seguro bajar");
             return;
         }
         Vec3 centro = Vec3.atCenterOf(abajo);
@@ -140,13 +164,16 @@ public class AutoMine implements ClientModInitializer {
         // Primero centrarse en el bloque, agachado para no pasarse
         if (dx * dx + dz * dz > 0.04) {
             mc.options.keyShift.setDown(true);
-            girar(p, yawHacia(p, centro), alturaBase);
-            mc.options.keyUp.setDown(true);
+            float haciaCentro = yawHacia(p, centro);
+            girar(p, haciaCentro, alturaBase);
+            mc.options.keyUp.setDown(mirandoHacia(p, haciaCentro));
+            estado(p, "centrandose para bajar");
             return;
         }
         mc.options.keyUp.setDown(false);
         mc.options.keyShift.setDown(false);
         girar(p, p.getYRot(), 90f);
+        estado(p, "fila vacia, pica el de abajo");
     }
 
     private static boolean seguroBajar(Minecraft mc, BlockPos abajo) {
