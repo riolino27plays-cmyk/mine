@@ -77,6 +77,7 @@ public class AutoMine implements ClientModInitializer {
             objetivo = buscar(mc, p);
             intentos = 0;
             if (objetivo == null) {
+                p.displayClientMessage(Component.literal("No encuentro minerales"), true);
                 soltar(mc);
                 return;
             }
@@ -87,8 +88,11 @@ public class AutoMine implements ClientModInitializer {
         }
 
         Vec3 punto = puntoVisible(mc, p, objetivo);
-        boolean aTiro = punto != null
+            boolean aTiro = punto != null
                 && p.getEyePosition().distanceTo(punto) <= p.blockInteractionRange() - 0.3;
+        p.displayClientMessage(Component.literal(
+                mc.level.getBlockState(objetivo).getBlock().getName().getString()
+                + (aTiro ? " | a tiro" : " | andando")), true);
         mirar(p, punto != null ? punto : Vec3.atCenterOf(objetivo));
 
         if (aTiro) {
