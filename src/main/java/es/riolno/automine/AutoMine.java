@@ -21,15 +21,18 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class AutoMine implements ClientModInitializer {
     // Ajustes
-    private static final int RADIO = 8;          // bloques en horizontal
+    private static final int RADIO = 80;         // bloques en horizontal
     private static final float GIRO = 8f;        // maximo de grados por tick
     private static final float SUAVIZADO = 0.25f; // parte del giro que falta que avanza cada tick
-    private static final int TIMEOUT = 200;      // ticks antes de rendirse con un bloque
+    private static final int TIMEOUT = 600;      // ticks antes de rendirse con un bloque
     private static final int IGNORAR = 600;      // ticks que se ignora ese bloque
 
     private KeyMapping tecla;
@@ -126,7 +129,7 @@ public class AutoMine implements ClientModInitializer {
             estado(p, "apuntando, pica");
         } else {
             girar(p, yaw, alturaBase);
-            if (peligroDelante(mc, p)) {
+            if (peligroDelante(mc, p) || hayBedrock(mc, p.getEyePosition(), Vec3.atCenterOf(objetivo))) {
                 descartar(mc);
                 return;
             }
@@ -219,23 +222,38 @@ public class AutoMine implements ClientModInitializer {
         mc.options.keyShift.setDown(false);
     }
 
-    /** El mineral mas cercano, dando preferencia a los que ya se ven. */
+    /** El mineral mas cercano que se ve; nunca uno con bedrock por medio. */
     private BlockPos buscar(Minecraft mc, LocalPlayer p) {
         BlockPos centro = p.blockPosition();
         Vec3 ojos = p.getEyePosition();
-        BlockPos mejor = null;
-        double mejorCoste = Double.MAX_VALUE;
+        List<BlockPos> minerales = new ArrayList<>();
         for (BlockPos pos : BlockPos.betweenClosed(
                 centro.offset(-RADIO, 1, -RADIO), centro.offset(RADIO, 1, RADIO))) {
-            if (ignorados.containsKey(pos) || !esMineral(mc.level.getBlockState(pos))) continue;
-            double coste = ojos.distanceTo(Vec3.atCenterOf(pos));
-            if (puntoVisible(mc, p, pos) == null) coste += 100;
-            if (coste < mejorCoste) {
-                mejorCoste = coste;
-                mejor = pos.immutable();
+            if (!ignorados.containsKey(pos) && esMineral(mc.level.getBlockState(pos))) {
+                minerales.add(pos.immutable());
             }
         }
-        return mejor;
+        minerales.sort(Comparator.comparingDouble(pos -> ojos.distanceToSqr(Vec3.atCenterOf(pos))));
+
+        BlockPos tapado = null;
+        int probados = 0;
+        for (BlockPos pos : minerales) {
+            if (hayBedrock(mc, ojos, Vec3.atCenterOf(pos))) continue;
+            if (puntoVisible(mc, p, pos) != null) return pos;
+            if (tapado == null) tapado = pos;
+            if (++probados >= 200) break; // limite para que no de tirones
+        }
+        return tapado;
+    }
+
+    private static boolean hayBedrock(Minecraft mc, Vec3 desde, Vec3 hasta) {
+        Vec3 paso = hasta.subtract(desde);
+        int pasos = (int) (paso.length() * 4) + 1;
+        for (int i = 1; i < pasos; i++) {
+            BlockPos pos = BlockPos.containing(desde.add(paso.scale((double) i / pasos)));
+            if (mc.level.getBlockState(pos).is(Blocks.BEDROCK)) return true;
+        }
+        return false;
     }
 
     private static boolean esMineral(BlockState s) {
