@@ -21,11 +21,11 @@ import java.util.Set;
 
 public class AutoMine implements ClientModInitializer {
     private static final int RADIO = 80;
-    private static final int DETRAS = 8;          // hasta cuantos bloques por delante cuenta como "tiene otro detras"
+    private static final int ANTES = 2;           // bloques de margen para parar ante madera, escaleras...
     private static final float GIRO = 8f;         // maximo de grados por tick
     private static final float SUAVIZADO = 0.25f;
 
-    private enum Modo { LINEA, BUSCAR, BAJAR }
+    private enum Modo { LINEA, GIRO, BAJAR }
 
     private KeyMapping tecla;
     private boolean activo = false;
@@ -33,11 +33,8 @@ public class AutoMine implements ClientModInitializer {
     private float rumbo;          // direccion de la linea actual (0, 90, 180, 270)
     private float alturaBase;
     private int capaY;            // altura de los pies en la capa actual
-    private BlockPos lejano;
-    private int atascado;
     private int chocando;         // ticks seguidos contra un bloque
     private float velYaw, velPitch;
-    private final Set<BlockPos> imposibles = new HashSet<>();
 
     @Override
     public void onInitializeClient() {
@@ -68,7 +65,7 @@ public class AutoMine implements ClientModInitializer {
 
         switch (modo) {
             case LINEA -> linea(mc, p);
-            case BUSCAR -> buscar(mc, p);
+            case GIRO -> elegirRumbo(mc, p);
             case BAJAR -> bajar(mc, p);
         }
     }
@@ -78,83 +75,62 @@ public class AutoMine implements ClientModInitializer {
         rumbo = Math.round(p.getYRot() / 90f) * 90f;
         alturaBase = p.getXRot();
         capaY = p.blockPosition().getY();
-        lejano = null;
         velYaw = velPitch = 0;
-        imposibles.clear();
     }
 
-    /** Corre recto mirando al siguiente mineral mientras queden minerales en la linea. */
+    /** Corre recto, sin desviarse, hasta tener delante madera, escaleras, bedrock, etc. */
     private void linea(Minecraft mc, LocalPlayer p) {
-        BlockPos yo = new BlockPos(p.blockPosition().getX(), capaY, p.blockPosition().getZ());
-        BlockPos mineral = primeroEnLinea(mc, yo, rumbo);
-
-        if (mineral == null) {
-            // No hay otro detras: ir al mas cercano, sin soltar las teclas
-            modo = Modo.BUSCAR;
-            lejano = null;
+        if (hayPared(mc, p, rumbo)) {
+            soltar(mc); // para en el mismo tick
+            modo = Modo.GIRO;
             return;
         }
-
-        float yaw = yawHacia(p, mineral.getX() + 0.5, mineral.getZ() + 0.5);
-        girar(p, yaw, alturaBase);
-        correr(mc, mirandoHacia(p, yaw));
+        girar(p, rumbo, alturaBase);
+        correr(mc, mirandoHacia(p, rumbo));
         estado(p, "en linea, manten el clic");
     }
 
-    /** Primer mineral al frente antes de madera, bedrock, etc. */
-    private BlockPos primeroEnLinea(Minecraft mc, BlockPos yo, float haciaYaw) {
+    /** Hay algo que no es mina en los siguientes bloques, a los pies, ojos o encima. */
+    private boolean hayPared(Minecraft mc, LocalPlayer p, float haciaYaw) {
         Vec3 dir = direccion(haciaYaw);
+        BlockPos yo = new BlockPos(p.blockPosition().getX(), capaY, p.blockPosition().getZ());
         int dx = (int) Math.round(dir.x);
         int dz = (int) Math.round(dir.z);
-        for (int i = 1; i <= DETRAS; i++) {
-            BlockPos pos = yo.offset(dx * i, 1, dz * i);
-            BlockState s = mc.level.getBlockState(pos);
-            if (!s.isAir() && !esMina(s)) return null;
-            if (i <= 2 && mc.level.getBlockState(yo.offset(dx * i, -1, dz * i)).isAir()) return null;
-            if (esMineral(s) && !imposibles.contains(pos)) return pos;
+        for (int i = 1; i <= ANTES; i++) {
+            for (int dy = 0; dy <= 2; dy++) {
+                BlockPos pos = yo.offset(dx * i, dy, dz * i);
+                BlockState s = mc.level.getBlockState(pos);
+                if (!esMina(s) && !s.getCollisionShape(mc.level, pos).isEmpty()) return true;
+            }
+            if (mc.level.getBlockState(yo.offset(dx * i, -1, dz * i)).isAir()) return true;
         }
-        return null;
+        return false;
     }
 
-    /** Va al mineral mas cercano dentro del radio. */
-    private void buscar(Minecraft mc, LocalPlayer p) {
-        if (lejano == null || !esMineral(mc.level.getBlockState(lejano))) {
-            if (lejano != null) {
-                // Ya esta picado: seguir recto en esa direccion si tiene otro detras
-                rumbo = Math.round(yawHacia(p, lejano.getX() + 0.5, lejano.getZ() + 0.5) / 90f) * 90f;
-                lejano = null;
+    /** Parado ante una pared: girar hacia el mineral mas cercano. */
+    private void elegirRumbo(Minecraft mc, LocalPlayer p) {
+        BlockPos objetivo = masCercano(mc, p);
+        if (objetivo == null) {
+            modo = Modo.BAJAR;
+            return;
+        }
+        double dx = objetivo.getX() + 0.5 - p.getX();
+        double dz = objetivo.getZ() + 0.5 - p.getZ();
+        float enX = dx > 0 ? -90 : 90;
+        float enZ = dz > 0 ? 0 : 180;
+        boolean primeroX = Math.abs(dx) > Math.abs(dz);
+        // Los dos ejes que acercan y, si ambos tienen pared, los contrarios
+        float[] opciones = {
+                primeroX ? enX : enZ, primeroX ? enZ : enX,
+                (primeroX ? enZ : enX) + 180, (primeroX ? enX : enZ) + 180 };
+        for (float opcion : opciones) {
+            if (!hayPared(mc, p, opcion)) {
+                rumbo = opcion;
                 modo = Modo.LINEA;
                 return;
             }
-            lejano = masCercano(mc, p);
-            atascado = 0;
-            if (lejano == null) {
-                modo = Modo.BAJAR;
-                soltar(mc);
-                return;
-            }
         }
-        atascado = p.horizontalCollision ? atascado + 1 : 0;
-        if (atascado > 80) {
-            imposibles.add(lejano);
-            lejano = null;
-            return;
-        }
-        // Moverse solo en recto: primero un eje y despues el otro
-        double dx = lejano.getX() + 0.5 - p.getX();
-        double dz = lejano.getZ() + 0.5 - p.getZ();
-        Vec3 dir = direccion(rumbo);
-        if (dir.x * dx + dir.z * dz < 0.6) {
-            // En la direccion actual ya no se acerca: cambiar de eje
-            float enX = dx > 0 ? -90 : 90;
-            float enZ = dz > 0 ? 0 : 180;
-            rumbo = Math.abs(dx) > Math.abs(dz) ? enX : enZ;
-        }
-        boolean alineado = Math.abs(dx) < 0.6 || Math.abs(dz) < 0.6;
-        float yaw = alineado ? yawHacia(p, lejano.getX() + 0.5, lejano.getZ() + 0.5) : rumbo;
-        girar(p, yaw, alturaBase);
-        correr(mc, mirandoHacia(p, yaw));
-        estado(p, "yendo a otro mineral");
+        estado(p, "rodeado, muevete un poco");
     }
 
     private BlockPos masCercano(Minecraft mc, LocalPlayer p) {
@@ -164,7 +140,7 @@ public class AutoMine implements ClientModInitializer {
         for (BlockPos pos : BlockPos.betweenClosed(
                 centro.offset(-RADIO, 0, -RADIO), centro.offset(RADIO, 0, RADIO))) {
             double dist = Math.sqrt(pos.distSqr(centro));
-            if (dist >= mejorCoste || imposibles.contains(pos)) continue;
+            if (dist >= mejorCoste) continue;
             if (esMineral(mc.level.getBlockState(pos))) {
                 // A igual distancia gana el que pide girar menos
                 float giro = Math.abs(Mth.wrapDegrees(
@@ -187,7 +163,6 @@ public class AutoMine implements ClientModInitializer {
         BlockPos yo = p.blockPosition();
         if (p.onGround() && yo.getY() <= capaY - 3) {
             capaY = yo.getY();
-            imposibles.clear();
             modo = Modo.LINEA;
             return;
         }
