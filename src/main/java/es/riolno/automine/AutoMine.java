@@ -21,7 +21,7 @@ import java.util.Set;
 
 public class AutoMine implements ClientModInitializer {
     private static final int RADIO = 80;
-    private static final int DETRAS = 3;          // hasta cuantos bloques por delante cuenta como "tiene otro detras"
+    private static final int DETRAS = 8;          // hasta cuantos bloques por delante cuenta como "tiene otro detras"
     private static final float GIRO = 8f;         // maximo de grados por tick
     private static final float SUAVIZADO = 0.25f;
 
@@ -140,7 +140,18 @@ public class AutoMine implements ClientModInitializer {
             lejano = null;
             return;
         }
-        float yaw = yawHacia(p, lejano.getX() + 0.5, lejano.getZ() + 0.5);
+        // Moverse solo en recto: primero un eje y despues el otro
+        double dx = lejano.getX() + 0.5 - p.getX();
+        double dz = lejano.getZ() + 0.5 - p.getZ();
+        Vec3 dir = direccion(rumbo);
+        if (dir.x * dx + dir.z * dz < 0.6) {
+            // En la direccion actual ya no se acerca: cambiar de eje
+            float enX = dx > 0 ? -90 : 90;
+            float enZ = dz > 0 ? 0 : 180;
+            rumbo = Math.abs(dx) > Math.abs(dz) ? enX : enZ;
+        }
+        boolean alineado = Math.abs(dx) < 0.6 || Math.abs(dz) < 0.6;
+        float yaw = alineado ? yawHacia(p, lejano.getX() + 0.5, lejano.getZ() + 0.5) : rumbo;
         girar(p, yaw, alturaBase);
         correr(mc, mirandoHacia(p, yaw));
         estado(p, "yendo a otro mineral");
@@ -158,7 +169,9 @@ public class AutoMine implements ClientModInitializer {
                 // A igual distancia gana el que pide girar menos
                 float giro = Math.abs(Mth.wrapDegrees(
                         yawHacia(p, pos.getX() + 0.5, pos.getZ() + 0.5) - p.getYRot()));
-                double coste = dist + giro / 180.0;
+                // Se prefieren los que estan en linea recta
+                boolean enLinea = pos.getX() == centro.getX() || pos.getZ() == centro.getZ();
+                double coste = (enLinea ? dist : dist * 1.5) + giro / 180.0;
                 if (coste < mejorCoste) {
                     mejorCoste = coste;
                     mejor = pos.immutable();
