@@ -72,6 +72,11 @@ public class AutoMine implements ClientModInitializer {
             case GIRO -> elegirRumbo(mc, p);
             case BAJAR -> bajar(mc, p);
         }
+
+        // Clic siempre pulsado, menos justo antes de saltar y durante el salto
+        boolean saltando = modo == Modo.LINEA
+                && (chocando > 35 || mc.options.keyJump.isDown() || !p.onGround());
+        mc.options.keyAttack.setDown(activo && !saltando);
     }
 
     private void empezar(LocalPlayer p) {
@@ -84,14 +89,14 @@ public class AutoMine implements ClientModInitializer {
 
     /** Corre recto, sin desviarse, hasta tener delante madera, escaleras, bedrock, etc. */
     private void linea(Minecraft mc, LocalPlayer p) {
-        if (hayPared(mc, p, rumbo)) {
+        if (hayPared(mc, p, rumbo) || !quedaEnLinea(mc, p, rumbo)) {
             soltar(mc); // para en el mismo tick
             modo = Modo.GIRO;
             return;
         }
         girar(p, rumbo, alturaBase);
         correr(mc, mirandoHacia(p, rumbo));
-        estado(p, "en linea, manten el clic");
+        estado(p, "en linea, picando");
     }
 
     /** Hay algo que no es mina delante, en cualquier angulo, a los pies, ojos o encima. */
@@ -113,7 +118,26 @@ public class AutoMine implements ClientModInitializer {
         return false;
     }
 
-    /** Parado ante una pared: girar hasta el mineral mas cercano que se vea. */
+    /** Queda algun mineral delante (3 de ancho y 3 de alto) antes de la pared. */
+    private boolean quedaEnLinea(Minecraft mc, LocalPlayer p, float haciaYaw) {
+        Vec3 dir = direccion(haciaYaw);
+        for (double d = 0.5; d <= RADIO; d += 0.5) {
+            for (int ancho = -1; ancho <= 1; ancho++) {
+                double x = p.getX() + dir.x * d - dir.z * ancho;
+                double z = p.getZ() + dir.z * d + dir.x * ancho;
+                BlockPos base = BlockPos.containing(x, capaY, z);
+                for (int dy = 0; dy <= 2; dy++) {
+                    BlockState s = mc.level.getBlockState(base.above(dy));
+                    if (esMineral(s)) return true;
+                    // Pared en el centro: ahi acaba la linea
+                    if (ancho == 0 && !s.isAir() && !esMina(s)) return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Girar hasta el mineral mas cercano que se vea. */
     private void elegirRumbo(Minecraft mc, LocalPlayer p) {
         BlockPos centro = new BlockPos(p.blockPosition().getX(), capaY + 1, p.blockPosition().getZ());
         List<BlockPos> minerales = new ArrayList<>();
@@ -131,7 +155,7 @@ public class AutoMine implements ClientModInitializer {
         int probados = 0;
         for (BlockPos pos : minerales) {
             float yaw = yawHacia(p, pos.getX() + 0.5, pos.getZ() + 0.5);
-            if (hayPared(mc, p, yaw)) continue;
+            if (hayPared(mc, p, yaw) || !quedaEnLinea(mc, p, yaw)) continue;
             if (seVe(mc, p, pos)) {
                 rumbo = yaw;
                 modo = Modo.LINEA;
@@ -171,7 +195,7 @@ public class AutoMine implements ClientModInitializer {
             return;
         }
         girar(p, p.getYRot(), 90f);
-        estado(p, "bajando, manten el clic");
+        estado(p, "bajando, picando");
     }
 
     /** Lo que se puede atravesar picando. */
@@ -230,6 +254,7 @@ public class AutoMine implements ClientModInitializer {
 
     private void soltar(Minecraft mc) {
         correr(mc, false);
+        mc.options.keyAttack.setDown(false);
     }
 
     private static void estado(LocalPlayer p, String texto) {
