@@ -34,6 +34,7 @@ public class AutoMine implements ClientModInitializer {
     private int capaY;            // altura de los pies en la capa actual
     private BlockPos lejano;
     private int atascado;
+    private int chocando;         // ticks seguidos contra un bloque
     private float velYaw, velPitch;
     private final Set<BlockPos> imposibles = new HashSet<>();
 
@@ -165,7 +166,7 @@ public class AutoMine implements ClientModInitializer {
             }
         }
         atascado = p.horizontalCollision ? atascado + 1 : 0;
-        if (atascado > 30) {
+        if (atascado > 80) {
             imposibles.add(lejano);
             lejano = null;
             return;
@@ -256,15 +257,18 @@ public class AutoMine implements ClientModInitializer {
         return velocidad + (deseada - velocidad) * 0.4f;
     }
 
-    private static void correr(Minecraft mc, boolean si) {
+    private void correr(Minecraft mc, boolean si) {
         mc.options.keyUp.setDown(si);
         mc.options.keySprint.setDown(si);
         // Si choca con un bloque de abajo, lo salta
         LocalPlayer p = mc.player;
-        mc.options.keyJump.setDown(si && p != null && p.horizontalCollision && p.onGround());
+        chocando = si && p != null && p.horizontalCollision ? chocando + 1 : 0;
+        boolean saltar = chocando > 40 && p.onGround(); // 40 ticks = 2 segundos
+        mc.options.keyJump.setDown(saltar);
+        if (saltar) chocando = 0;
     }
 
-    private static void soltar(Minecraft mc) {
+    private void soltar(Minecraft mc) {
         correr(mc, false);
     }
 
