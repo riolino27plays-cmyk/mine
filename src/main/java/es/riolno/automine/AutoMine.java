@@ -8,41 +8,36 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
-import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 
 public class AutoMine implements ClientModInitializer {
-    // Ajustes
-    private static final int RADIO = 80;         // bloques en horizontal
-    private static final float GIRO = 8f;        // maximo de grados por tick
-    private static final float SUAVIZADO = 0.25f; // parte del giro que falta que avanza cada tick
-    private static final int TIMEOUT = 600;      // ticks antes de rendirse con un bloque
-    private static final int IGNORAR = 600;      // ticks que se ignora ese bloque
+    private static final int RADIO = 80;
+    private static final float GIRO = 8f;         // maximo de grados por tick
+    private static final float SUAVIZADO = 0.25f;
+
+    private enum Modo { ESPIRAL, RESTOS, BAJAR }
 
     private KeyMapping tecla;
     private boolean activo = false;
-    private BlockPos objetivo;
-    private int intentos = 0;
-    private int atascado = 0;                    // ticks empujando contra un bloque
-    private long reloj = 0;
-    private float alturaBase = 0;                // altura de camara que tenias al activarlo
-    private final Map<BlockPos, Long> ignorados = new HashMap<>();
+    private Modo modo = Modo.ESPIRAL;
+    private float rumbo;          // direccion de la linea actual (0, 90, 180, 270)
+    private float lado;           // +90 gira a la derecha, -90 a la izquierda, 0 sin decidir
+    private float alturaBase;
+    private int capaY;            // altura de los pies en la capa actual
+    private BlockPos resto;
+    private int atascado;
+    private float velYaw, velPitch;
+    private final Set<Long> recorrido = new HashSet<>();
+    private final Set<BlockPos> imposibles = new HashSet<>();
 
     @Override
     public void onInitializeClient() {
@@ -52,23 +47,16 @@ public class AutoMine implements ClientModInitializer {
     }
 
     private void tick(Minecraft mc) {
-        reloj++;
         while (tecla.consumeClick()) {
             activo = !activo;
-            objetivo = null;
-            ignorados.clear();
             soltar(mc);
-            if (mc.player != null) {
-                alturaBase = mc.player.getXRot();
-                mc.player.displayClientMessage(Component.literal("AutoMine: " + (activo ? "ON" : "OFF")), true);
-            }
+            if (activo && mc.player != null) empezar(mc.player);
+            if (mc.player != null) estado(mc.player, activo ? "ON" : "OFF");
         }
         if (!activo) return;
 
         LocalPlayer p = mc.player;
-        // Cambio de mundo o teletransporte: esperar sin apagarse
-        if (p == null || mc.level == null) {
-            objetivo = null;
+        if (p == null || mc.level == null || mc.screen != null) {
             soltar(mc);
             return;
         }
@@ -77,223 +65,162 @@ public class AutoMine implements ClientModInitializer {
             soltar(mc);
             return;
         }
-        // Con un menu o el chat abierto no hace nada
-        if (mc.screen != null) {
-            soltar(mc);
-            return;
+
+        switch (modo) {
+            case ESPIRAL -> espiral(mc, p);
+            case RESTOS -> restos(mc, p);
+            case BAJAR -> bajar(mc, p);
+        }
+    }
+
+    private void empezar(LocalPlayer p) {
+        modo = Modo.ESPIRAL;
+        rumbo = Math.round(p.getYRot() / 90f) * 90f;
+        alturaBase = p.getXRot();
+        capaY = p.blockPosition().getY();
+        lado = 0;
+        resto = null;
+        velYaw = velPitch = 0;
+        recorrido.clear();
+        imposibles.clear();
+    }
+
+    private void espiral(Minecraft mc, LocalPlayer p) {
+        BlockPos yo = p.blockPosition();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                recorrido.add(columna(yo.getX() + x, yo.getZ() + z));
+            }
         }
 
-        ignorados.values().removeIf(fin -> fin < reloj);
-
-        // Cayendo o saltando: esperar a tocar suelo
-        if (!p.onGround() && !p.isInWater()) {
-            soltar(mc);
-            return;
-        }
-
-        if (objetivo == null || !esMineral(mc.level.getBlockState(objetivo)) || !enCapa(p, objetivo)) {
-            BlockPos nuevo = buscar(mc, p);
-            if (nuevo == null) {
-                objetivo = null;
-                bajar(mc, p);
+        if (!libre(mc, yo, rumbo)) {
+            if (lado == 0) {
+                if (libre(mc, yo, rumbo + 90)) lado = 90;
+                else if (libre(mc, yo, rumbo - 90)) lado = -90;
+            }
+            if (lado != 0 && libre(mc, yo, rumbo + lado)) {
+                rumbo += lado;
+            } else {
+                modo = Modo.RESTOS;
+                soltar(mc);
                 return;
             }
-            objetivo = nuevo;
-            intentos = 0;
-        }
-        if (++intentos > TIMEOUT) {
-            descartar(mc);
-            return;
-        }
-        mc.options.keyShift.setDown(false);
-
-        // Solo se gira a los lados: la altura es siempre la que pusiste
-        float yaw = yawHacia(p, Vec3.atCenterOf(objetivo));
-        boolean llega = llegaCon(mc, p, objetivo, alturaBase, yaw);
-        if (!llega) {
-            Vec3 punto = puntoVisible(mc, p, objetivo);
-            if (punto != null) {
-                float otro = yawHacia(p, punto);
-                if (llegaCon(mc, p, objetivo, alturaBase, otro)) {
-                    yaw = otro;
-                    llega = true;
-                }
-            }
         }
 
-        if (llega) {
-            mc.options.keyUp.setDown(false);
-            girar(p, yaw, alturaBase);
-            intentos = 0; // mientras lo mira no se rinde
+        // Apuntar 4 bloques por delante, por el centro de la linea
+        Vec3 dir = direccion(rumbo);
+        double x = Math.abs(dir.x) > 0.5 ? p.getX() + dir.x * 4 : yo.getX() + 0.5;
+        double z = Math.abs(dir.z) > 0.5 ? p.getZ() + dir.z * 4 : yo.getZ() + 0.5;
+        float yaw = yawHacia(p, x, z);
+        girar(p, yaw, alturaBase);
+        correr(mc, mirandoHacia(p, yaw));
+        estado(p, "espiral, manten el clic");
+    }
+
+    /** La linea sigue si dos bloques por delante hay mina sin recorrer y suelo. */
+    private boolean libre(Minecraft mc, BlockPos yo, float haciaYaw) {
+        Vec3 dir = direccion(haciaYaw);
+        int dx = (int) Math.round(dir.x);
+        int dz = (int) Math.round(dir.z);
+        BlockPos delante = yo.offset(dx * 2, 0, dz * 2);
+        if (recorrido.contains(columna(delante.getX(), delante.getZ()))) return false;
+        for (int i = 1; i <= 2; i++) {
+            BlockState s = mc.level.getBlockState(yo.offset(dx * i, 1, dz * i));
+            if (!s.isAir() && !esMina(s)) return false;   // bedrock o borde
+        }
+        return !mc.level.getBlockState(delante.below()).isAir();
+    }
+
+    /** Recoge las tiras que la espiral haya dejado en esta capa. */
+    private void restos(Minecraft mc, LocalPlayer p) {
+        if (resto == null || !esMina(mc.level.getBlockState(resto))) {
+            resto = buscarResto(mc, p);
             atascado = 0;
-            estado(p, "apuntando, pica");
-        } else {
-            girar(p, yaw, alturaBase);
-            if (peligroDelante(mc, p) || hayBedrock(mc, p.getEyePosition(), Vec3.atCenterOf(objetivo))) {
-                descartar(mc);
+            if (resto == null) {
+                modo = Modo.BAJAR;
+                soltar(mc);
                 return;
             }
-            // Si choca contra algo, cambia de mineral en 1 segundo
-            atascado = p.horizontalCollision ? atascado + 1 : 0;
-            if (atascado > 20) {
-                atascado = 0;
-                descartar(mc);
-                return;
-            }
-            estado(p, "andando");
-            mc.options.keyUp.setDown(mirandoHacia(p, yaw));
         }
-    }
-
-    private static void estado(LocalPlayer p, String texto) {
-        p.displayClientMessage(Component.literal("AutoMine: " + texto), true);
-    }
-
-    private static boolean mirandoHacia(LocalPlayer p, float yaw) {
-        return Math.abs(Mth.wrapDegrees(yaw - p.getYRot())) < 15f;
-    }
-
-    /** No quedan minerales en la capa: mirar el bloque de debajo para que lo piques. */
-    private void bajar(Minecraft mc, LocalPlayer p) {
-        BlockPos abajo = p.blockPosition().below();
-        if (!seguroBajar(mc, abajo)) {
-            soltar(mc);
-            estado(p, "esperando, no es seguro bajar");
+        atascado = p.horizontalCollision ? atascado + 1 : 0;
+        if (atascado > 30) {
+            imposibles.add(resto);
+            resto = null;
             return;
         }
-        Vec3 centro = Vec3.atCenterOf(abajo);
-        double dx = centro.x - p.getX();
-        double dz = centro.z - p.getZ();
-        // Primero centrarse en el bloque, agachado para no pasarse
-        if (dx * dx + dz * dz > 0.04) {
-            mc.options.keyShift.setDown(true);
-            float haciaCentro = yawHacia(p, centro);
-            girar(p, haciaCentro, alturaBase);
-            mc.options.keyUp.setDown(mirandoHacia(p, haciaCentro));
-            estado(p, "centrandose para bajar");
-            return;
-        }
-        mc.options.keyUp.setDown(false);
-        mc.options.keyShift.setDown(false);
-        girar(p, p.getYRot(), 90f);
-        estado(p, "fila vacia, pica el de abajo");
+        float yaw = yawHacia(p, resto.getX() + 0.5, resto.getZ() + 0.5);
+        girar(p, yaw, alturaBase);
+        correr(mc, mirandoHacia(p, yaw));
+        estado(p, "recogiendo restos");
     }
 
-    private static boolean seguroBajar(Minecraft mc, BlockPos abajo) {
-        if (mc.level.getBlockState(abajo).getDestroySpeed(mc.level, abajo) < 0) return false; // bedrock
-        for (Direction d : Direction.values()) {
-            if (esLava(mc, abajo.relative(d))) return false;
-        }
-        for (int i = 1; i <= 3; i++) {
-            BlockPos pos = abajo.below(i);
-            if (esLava(mc, pos)) return false;
-            if (!mc.level.getBlockState(pos).getCollisionShape(mc.level, pos).isEmpty()) return true;
-        }
-        return false;
-    }
-
-    private static boolean esLava(Minecraft mc, BlockPos pos) {
-        FluidState fluido = mc.level.getFluidState(pos);
-        return !fluido.isEmpty() && fluido.createLegacyBlock().is(Blocks.LAVA);
-    }
-
-    /** La capa es solo la fila que esta a la altura de los ojos. */
-    private static boolean enCapa(LocalPlayer p, BlockPos pos) {
-        int dy = pos.getY() - p.blockPosition().getY();
-        return dy == 1;
-    }
-
-    private static boolean llegaCon(Minecraft mc, LocalPlayer p, BlockPos pos, float pitch, float yaw) {
-        Vec3 ojos = p.getEyePosition();
-        Vec3 fin = ojos.add(Vec3.directionFromRotation(pitch, yaw).scale(p.blockInteractionRange() - 0.3));
-        BlockHitResult hit = mc.level.clip(new ClipContext(
-                ojos, fin, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
-        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos);
-    }
-
-    private void descartar(Minecraft mc) {
-        ignorados.put(objetivo, reloj + IGNORAR);
-        objetivo = null;
-        soltar(mc);
-    }
-
-    private static void soltar(Minecraft mc) {
-        mc.options.keyUp.setDown(false);
-        mc.options.keyShift.setDown(false);
-    }
-
-    /** El mineral mas cercano que se ve; nunca uno con bedrock por medio. */
-    private BlockPos buscar(Minecraft mc, LocalPlayer p) {
-        BlockPos centro = p.blockPosition();
-        Vec3 ojos = p.getEyePosition();
-        List<BlockPos> minerales = new ArrayList<>();
+    private BlockPos buscarResto(Minecraft mc, LocalPlayer p) {
+        BlockPos centro = new BlockPos(p.blockPosition().getX(), capaY + 1, p.blockPosition().getZ());
+        BlockPos mejor = null;
+        double mejorDist = Double.MAX_VALUE;
         for (BlockPos pos : BlockPos.betweenClosed(
-                centro.offset(-RADIO, 1, -RADIO), centro.offset(RADIO, 1, RADIO))) {
-            if (!ignorados.containsKey(pos) && esMineral(mc.level.getBlockState(pos))) {
-                minerales.add(pos.immutable());
-            }
-        }
-        minerales.sort(Comparator.comparingDouble(pos -> ojos.distanceToSqr(Vec3.atCenterOf(pos))));
-
-        BlockPos tapado = null;
-        int probados = 0;
-        for (BlockPos pos : minerales) {
-            if (hayBedrock(mc, ojos, Vec3.atCenterOf(pos))) continue;
-            if (puntoVisible(mc, p, pos) != null) return pos;
-            if (tapado == null) tapado = pos;
-            if (++probados >= 200) break; // limite para que no de tirones
-        }
-        return tapado;
-    }
-
-    private static boolean hayBedrock(Minecraft mc, Vec3 desde, Vec3 hasta) {
-        Vec3 paso = hasta.subtract(desde);
-        int pasos = (int) (paso.length() * 4) + 1;
-        for (int i = 1; i < pasos; i++) {
-            BlockPos pos = BlockPos.containing(desde.add(paso.scale((double) i / pasos)));
-            if (mc.level.getBlockState(pos).is(Blocks.BEDROCK)) return true;
-        }
-        return false;
-    }
-
-    private static boolean esMineral(BlockState s) {
-        return s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES)
-                || s.is(BlockTags.GOLD_ORES) || s.is(BlockTags.REDSTONE_ORES) || s.is(BlockTags.LAPIS_ORES)
-                || s.is(BlockTags.DIAMOND_ORES) || s.is(BlockTags.EMERALD_ORES)
-                || s.is(Blocks.NETHER_QUARTZ_ORE) || s.is(Blocks.ANCIENT_DEBRIS);
-    }
-
-    /** Un punto de alguna cara del bloque sin nada en medio, o null. */
-    private static Vec3 puntoVisible(Minecraft mc, LocalPlayer p, BlockPos pos) {
-        Vec3 ojos = p.getEyePosition();
-        Vec3 centro = Vec3.atCenterOf(pos);
-        Vec3 mejor = null;
-        for (Direction d : Direction.values()) {
-            Vec3 punto = centro.add(d.getStepX() * 0.45, d.getStepY() * 0.45, d.getStepZ() * 0.45);
-            BlockHitResult hit = mc.level.clip(new ClipContext(
-                    ojos, punto, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
-            boolean libre = hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(pos);
-            if (libre && (mejor == null || ojos.distanceToSqr(punto) < ojos.distanceToSqr(mejor))) {
-                mejor = punto;
+                centro.offset(-RADIO, 0, -RADIO), centro.offset(RADIO, 0, RADIO))) {
+            double dist = pos.distSqr(centro);
+            if (dist >= mejorDist || imposibles.contains(pos)) continue;
+            if (esMina(mc.level.getBlockState(pos))) {
+                mejorDist = dist;
+                mejor = pos.immutable();
             }
         }
         return mejor;
     }
 
-    private static float yawHacia(LocalPlayer p, Vec3 destino) {
-        Vec3 d = destino.subtract(p.getEyePosition());
-        return (float) Math.toDegrees(Math.atan2(d.z, d.x)) - 90f;
+    /** Mira abajo hasta haber bajado 3 bloques, el alto del pico. */
+    private void bajar(Minecraft mc, LocalPlayer p) {
+        correr(mc, false);
+        BlockPos yo = p.blockPosition();
+        if (p.onGround() && yo.getY() <= capaY - 3) {
+            capaY = yo.getY();
+            lado = 0;
+            recorrido.clear();
+            imposibles.clear();
+            modo = Modo.ESPIRAL;
+            return;
+        }
+        BlockState abajo = mc.level.getBlockState(yo.below());
+        if (p.onGround() && !abajo.isAir() && !esMina(abajo)) {
+            activo = false;
+            soltar(mc);
+            estado(p, "OFF, fin de la mina");
+            return;
+        }
+        girar(p, p.getYRot(), 90f);
+        estado(p, "bajando, manten el clic");
     }
 
-    private static float pitchHacia(LocalPlayer p, Vec3 destino) {
-        Vec3 d = destino.subtract(p.getEyePosition());
-        return (float) -Math.toDegrees(Math.atan2(d.y, Math.sqrt(d.x * d.x + d.z * d.z)));
+    private static boolean esMina(BlockState s) {
+        return s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES)
+                || s.is(BlockTags.GOLD_ORES) || s.is(BlockTags.REDSTONE_ORES) || s.is(BlockTags.LAPIS_ORES)
+                || s.is(BlockTags.DIAMOND_ORES) || s.is(BlockTags.EMERALD_ORES)
+                || s.is(Blocks.NETHER_QUARTZ_ORE) || s.is(Blocks.ANCIENT_DEBRIS)
+                || s.is(Blocks.COAL_BLOCK) || s.is(Blocks.IRON_BLOCK) || s.is(Blocks.GOLD_BLOCK)
+                || s.is(Blocks.REDSTONE_BLOCK) || s.is(Blocks.LAPIS_BLOCK) || s.is(Blocks.DIAMOND_BLOCK)
+                || s.is(Blocks.EMERALD_BLOCK) || s.is(Blocks.NETHERITE_BLOCK)
+                || s.is(Blocks.STONE) || s.is(Blocks.COBBLESTONE);
     }
 
-    private float velYaw = 0;
-    private float velPitch = 0;
+    private static long columna(int x, int z) {
+        return BlockPos.asLong(x, 0, z);
+    }
 
-    /** Acelera poco a poco y frena al acercarse. */
+    private static Vec3 direccion(float yaw) {
+        double rad = Math.toRadians(yaw);
+        return new Vec3(-Math.sin(rad), 0, Math.cos(rad));
+    }
+
+    private static float yawHacia(LocalPlayer p, double x, double z) {
+        return (float) Math.toDegrees(Math.atan2(z - p.getZ(), x - p.getX())) - 90f;
+    }
+
+    private static boolean mirandoHacia(LocalPlayer p, float yaw) {
+        return Math.abs(Mth.wrapDegrees(yaw - p.getYRot())) < 20f;
+    }
+
     private void girar(LocalPlayer p, float yaw, float pitch) {
         velYaw = suavizar(velYaw, Mth.wrapDegrees(yaw - p.getYRot()));
         velPitch = suavizar(velPitch, pitch - p.getXRot());
@@ -306,16 +233,16 @@ public class AutoMine implements ClientModInitializer {
         return velocidad + (deseada - velocidad) * 0.4f;
     }
 
-    /** Lava o caida de mas de 3 bloques justo delante. */
-    private static boolean peligroDelante(Minecraft mc, LocalPlayer p) {
-        double rad = Math.toRadians(p.getYRot());
-        BlockPos delante = BlockPos.containing(p.getX() - Math.sin(rad), p.getY(), p.getZ() + Math.cos(rad));
-        for (int dy = 1; dy >= -3; dy--) {
-            BlockPos pos = delante.offset(0, dy, 0);
-            FluidState fluido = mc.level.getFluidState(pos);
-            if (!fluido.isEmpty() && fluido.createLegacyBlock().is(Blocks.LAVA)) return true;
-            if (dy <= 0 && !mc.level.getBlockState(pos).getCollisionShape(mc.level, pos).isEmpty()) return false;
-        }
-        return true;
+    private static void correr(Minecraft mc, boolean si) {
+        mc.options.keyUp.setDown(si);
+        mc.options.keySprint.setDown(si);
+    }
+
+    private static void soltar(Minecraft mc) {
+        correr(mc, false);
+    }
+
+    private static void estado(LocalPlayer p, String texto) {
+        p.displayClientMessage(Component.literal("AutoMine: " + texto), true);
     }
 }
