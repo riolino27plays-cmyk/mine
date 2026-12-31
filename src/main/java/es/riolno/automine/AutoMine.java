@@ -11,13 +11,17 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 public class AutoMine implements ClientModInitializer {
     private static final int RADIO = 80;
@@ -90,71 +94,64 @@ public class AutoMine implements ClientModInitializer {
         estado(p, "en linea, manten el clic");
     }
 
-    /** Hay algo que no es mina en los siguientes bloques, a los pies, ojos o encima. */
+    /** Hay algo que no es mina delante, en cualquier angulo, a los pies, ojos o encima. */
     private boolean hayPared(Minecraft mc, LocalPlayer p, float haciaYaw) {
         Vec3 dir = direccion(haciaYaw);
-        BlockPos yo = new BlockPos(p.blockPosition().getX(), capaY, p.blockPosition().getZ());
-        int dx = (int) Math.round(dir.x);
-        int dz = (int) Math.round(dir.z);
-        for (int i = 1; i <= ANTES; i++) {
-            for (int dy = 0; dy <= 2; dy++) {
-                BlockPos pos = yo.offset(dx * i, dy, dz * i);
-                BlockState s = mc.level.getBlockState(pos);
-                if (!esMina(s) && !s.getCollisionShape(mc.level, pos).isEmpty()) return true;
+        for (double d = 0.5; d <= ANTES; d += 0.5) {
+            for (double ancho = -0.3; ancho <= 0.3; ancho += 0.3) {
+                double x = p.getX() + dir.x * d - dir.z * ancho;
+                double z = p.getZ() + dir.z * d + dir.x * ancho;
+                BlockPos base = BlockPos.containing(x, capaY, z);
+                for (int dy = 0; dy <= 2; dy++) {
+                    BlockPos pos = base.above(dy);
+                    BlockState s = mc.level.getBlockState(pos);
+                    if (!esMina(s) && !s.getCollisionShape(mc.level, pos).isEmpty()) return true;
+                }
+                if (mc.level.getBlockState(base.below()).isAir()) return true;
             }
-            if (mc.level.getBlockState(yo.offset(dx * i, -1, dz * i)).isAir()) return true;
         }
         return false;
     }
 
-    /** Parado ante una pared: girar hacia el mineral mas cercano. */
+    /** Parado ante una pared: girar hasta el mineral mas cercano que se vea. */
     private void elegirRumbo(Minecraft mc, LocalPlayer p) {
-        BlockPos objetivo = masCercano(mc, p);
-        if (objetivo == null) {
+        BlockPos centro = new BlockPos(p.blockPosition().getX(), capaY + 1, p.blockPosition().getZ());
+        List<BlockPos> minerales = new ArrayList<>();
+        for (BlockPos pos : BlockPos.betweenClosed(
+                centro.offset(-RADIO, 0, -RADIO), centro.offset(RADIO, 0, RADIO))) {
+            if (esMineral(mc.level.getBlockState(pos))) minerales.add(pos.immutable());
+        }
+        if (minerales.isEmpty()) {
             modo = Modo.BAJAR;
             return;
         }
-        double dx = objetivo.getX() + 0.5 - p.getX();
-        double dz = objetivo.getZ() + 0.5 - p.getZ();
-        float enX = dx > 0 ? -90 : 90;
-        float enZ = dz > 0 ? 0 : 180;
-        boolean primeroX = Math.abs(dx) > Math.abs(dz);
-        // Los dos ejes que acercan y, si ambos tienen pared, los contrarios
-        float[] opciones = {
-                primeroX ? enX : enZ, primeroX ? enZ : enX,
-                (primeroX ? enZ : enX) + 180, (primeroX ? enX : enZ) + 180 };
-        for (float opcion : opciones) {
-            if (!hayPared(mc, p, opcion)) {
-                rumbo = opcion;
+        minerales.sort(Comparator.comparingDouble(pos -> pos.distSqr(centro)));
+
+        Float tapado = null; // por si no se ve ninguno
+        int probados = 0;
+        for (BlockPos pos : minerales) {
+            float yaw = yawHacia(p, pos.getX() + 0.5, pos.getZ() + 0.5);
+            if (hayPared(mc, p, yaw)) continue;
+            if (seVe(mc, p, pos)) {
+                rumbo = yaw;
                 modo = Modo.LINEA;
                 return;
             }
+            if (tapado == null) tapado = yaw;
+            if (++probados >= 300) break; // limite para que no de tirones
         }
-        estado(p, "rodeado, muevete un poco");
+        if (tapado != null) {
+            rumbo = tapado;
+            modo = Modo.LINEA;
+        } else {
+            estado(p, "rodeado, muevete un poco");
+        }
     }
 
-    private BlockPos masCercano(Minecraft mc, LocalPlayer p) {
-        BlockPos centro = new BlockPos(p.blockPosition().getX(), capaY + 1, p.blockPosition().getZ());
-        BlockPos mejor = null;
-        double mejorCoste = Double.MAX_VALUE;
-        for (BlockPos pos : BlockPos.betweenClosed(
-                centro.offset(-RADIO, 0, -RADIO), centro.offset(RADIO, 0, RADIO))) {
-            double dist = Math.sqrt(pos.distSqr(centro));
-            if (dist >= mejorCoste) continue;
-            if (esMineral(mc.level.getBlockState(pos))) {
-                // A igual distancia gana el que pide girar menos
-                float giro = Math.abs(Mth.wrapDegrees(
-                        yawHacia(p, pos.getX() + 0.5, pos.getZ() + 0.5) - p.getYRot()));
-                // Se prefieren los que estan en linea recta
-                boolean enLinea = pos.getX() == centro.getX() || pos.getZ() == centro.getZ();
-                double coste = (enLinea ? dist : dist * 1.5) + giro / 180.0;
-                if (coste < mejorCoste) {
-                    mejorCoste = coste;
-                    mejor = pos.immutable();
-                }
-            }
-        }
-        return mejor;
+    private static boolean seVe(Minecraft mc, LocalPlayer p, BlockPos pos) {
+        BlockHitResult hit = mc.level.clip(new ClipContext(p.getEyePosition(), Vec3.atCenterOf(pos),
+                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
+        return hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(pos);
     }
 
     /** Mira abajo hasta haber bajado 3 bloques, el alto del pico. */
@@ -205,7 +202,7 @@ public class AutoMine implements ClientModInitializer {
     }
 
     private static boolean mirandoHacia(LocalPlayer p, float yaw) {
-        return Math.abs(Mth.wrapDegrees(yaw - p.getYRot())) < 20f;
+        return Math.abs(Mth.wrapDegrees(yaw - p.getYRot())) < 5f;
     }
 
     private void girar(LocalPlayer p, float yaw, float pitch) {
