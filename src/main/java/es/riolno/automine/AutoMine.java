@@ -83,7 +83,7 @@ public class AutoMine implements ClientModInitializer {
 
     /** Corre recto mirando al siguiente mineral mientras queden minerales en la linea. */
     private void linea(Minecraft mc, LocalPlayer p) {
-        BlockPos yo = p.blockPosition();
+        BlockPos yo = new BlockPos(p.blockPosition().getX(), capaY, p.blockPosition().getZ());
         BlockPos mineral = primeroEnLinea(mc, yo, rumbo);
 
         if (mineral == null) {
@@ -259,6 +259,9 @@ public class AutoMine implements ClientModInitializer {
     private static void correr(Minecraft mc, boolean si) {
         mc.options.keyUp.setDown(si);
         mc.options.keySprint.setDown(si);
+        // Si choca con un bloque de abajo, lo salta
+        LocalPlayer p = mc.player;
+        mc.options.keyJump.setDown(si && p != null && p.horizontalCollision && p.onGround());
     }
 
     private static void soltar(Minecraft mc) {
