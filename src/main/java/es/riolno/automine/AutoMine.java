@@ -21,6 +21,7 @@ import java.util.Set;
 
 public class AutoMine implements ClientModInitializer {
     private static final int RADIO = 80;
+    private static final int DETRAS = 3;          // hasta cuantos bloques por delante cuenta como "tiene otro detras"
     private static final float GIRO = 8f;         // maximo de grados por tick
     private static final float SUAVIZADO = 0.25f;
 
@@ -88,27 +89,9 @@ public class AutoMine implements ClientModInitializer {
         BlockPos mineral = primeroEnLinea(mc, yo, rumbo);
 
         if (mineral == null) {
-            // Girar hacia donde haya mas minerales; hacia atras solo si no hay a los lados
-            int mejor = 0;
-            float nuevo = rumbo;
-            for (float giro : new float[] { 90, -90 }) {
-                int cuantos = contarEnLinea(mc, yo, rumbo + giro);
-                if (cuantos > mejor) {
-                    mejor = cuantos;
-                    nuevo = rumbo + giro;
-                }
-            }
-            if (mejor == 0 && contarEnLinea(mc, yo, rumbo + 180) > 0) {
-                mejor = 1;
-                nuevo = rumbo + 180;
-            }
-            correr(mc, false);
-            if (mejor == 0) {
-                modo = Modo.BUSCAR;
-                lejano = null;
-            } else {
-                rumbo = nuevo;
-            }
+            // No hay otro detras: ir al mas cercano, sin soltar las teclas
+            modo = Modo.BUSCAR;
+            lejano = null;
             return;
         }
 
@@ -123,7 +106,7 @@ public class AutoMine implements ClientModInitializer {
         Vec3 dir = direccion(haciaYaw);
         int dx = (int) Math.round(dir.x);
         int dz = (int) Math.round(dir.z);
-        for (int i = 1; i <= RADIO; i++) {
+        for (int i = 1; i <= DETRAS; i++) {
             BlockPos pos = yo.offset(dx * i, 1, dz * i);
             BlockState s = mc.level.getBlockState(pos);
             if (!s.isAir() && !esMina(s)) return null;
@@ -133,26 +116,12 @@ public class AutoMine implements ClientModInitializer {
         return null;
     }
 
-    private int contarEnLinea(Minecraft mc, BlockPos yo, float haciaYaw) {
-        if (primeroEnLinea(mc, yo, haciaYaw) == null) return 0;
-        Vec3 dir = direccion(haciaYaw);
-        int dx = (int) Math.round(dir.x);
-        int dz = (int) Math.round(dir.z);
-        int total = 0;
-        for (int i = 1; i <= RADIO; i++) {
-            BlockState s = mc.level.getBlockState(yo.offset(dx * i, 1, dz * i));
-            if (!s.isAir() && !esMina(s)) break;
-            if (esMineral(s)) total++;
-        }
-        return total;
-    }
-
-    /** No hay nada en las cuatro lineas: ir al mineral mas cercano dentro del radio. */
+    /** Va al mineral mas cercano dentro del radio. */
     private void buscar(Minecraft mc, LocalPlayer p) {
         if (lejano == null || !esMineral(mc.level.getBlockState(lejano))) {
             if (lejano != null) {
-                // Ya esta picado: volver a correr en linea
-                rumbo = Math.round(p.getYRot() / 90f) * 90f;
+                // Ya esta picado: seguir recto en esa direccion si tiene otro detras
+                rumbo = Math.round(yawHacia(p, lejano.getX() + 0.5, lejano.getZ() + 0.5) / 90f) * 90f;
                 lejano = null;
                 modo = Modo.LINEA;
                 return;
@@ -180,14 +149,20 @@ public class AutoMine implements ClientModInitializer {
     private BlockPos masCercano(Minecraft mc, LocalPlayer p) {
         BlockPos centro = new BlockPos(p.blockPosition().getX(), capaY + 1, p.blockPosition().getZ());
         BlockPos mejor = null;
-        double mejorDist = Double.MAX_VALUE;
+        double mejorCoste = Double.MAX_VALUE;
         for (BlockPos pos : BlockPos.betweenClosed(
                 centro.offset(-RADIO, 0, -RADIO), centro.offset(RADIO, 0, RADIO))) {
-            double dist = pos.distSqr(centro);
-            if (dist >= mejorDist || imposibles.contains(pos)) continue;
+            double dist = Math.sqrt(pos.distSqr(centro));
+            if (dist >= mejorCoste || imposibles.contains(pos)) continue;
             if (esMineral(mc.level.getBlockState(pos))) {
-                mejorDist = dist;
-                mejor = pos.immutable();
+                // A igual distancia gana el que pide girar menos
+                float giro = Math.abs(Mth.wrapDegrees(
+                        yawHacia(p, pos.getX() + 0.5, pos.getZ() + 0.5) - p.getYRot()));
+                double coste = dist + giro / 180.0;
+                if (coste < mejorCoste) {
+                    mejorCoste = coste;
+                    mejor = pos.immutable();
+                }
             }
         }
         return mejor;
